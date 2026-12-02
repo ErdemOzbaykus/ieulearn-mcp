@@ -4,7 +4,8 @@ const { spawn } = require('child_process');
 const path = require('path');
 const P = require('../lib/panopto');
 const { vttToText } = require('../lib/transcribe');
-const { htmlText, TOOLS } = require('../index');
+const { htmlText, TOOLS, fresh } = require('../index');
+const { parseNotifications } = require('../lib/parse');
 
 const ID = '5988b11c-18c9-4f36-bce1-b4ce00d5b292';
 
@@ -51,7 +52,7 @@ test('MCP sunucusu: initialize ve tools/list (ağ yok)', async () => {
   await new Promise(r => p.on('close', r));
   const [init, list, extra] = out.trim().split('\n').map(JSON.parse);
   assert.equal(init.result.serverInfo.name, 'ieulearn');
-  assert.deepEqual(list.result.tools.map(t => t.name), ['list_courses', 'list_assignments', 'list_exams', 'course_content', 'read_learn_page', 'download_file', 'panopto_videos', 'panopto_transcript']);
+  assert.deepEqual(list.result.tools.map(t => t.name), ['list_courses', 'list_assignments', 'list_notifications', 'list_exams', 'course_content', 'read_learn_page', 'download_file', 'panopto_videos', 'panopto_transcript']);
   assert.equal(extra, undefined); // bildirime yanıt yok
 });
 
@@ -67,4 +68,19 @@ test('download_file: site dışı ve öğrenci/yükleme dışı adresleri redded
   for (const url of ['https://evil.example/uploads/a.pdf', '/login', '/admin/x.pdf', 'javascript:alert(1)', 'http://learn.ieu.edu.tr/uploads/a.pdf']) {
     await assert.rejects(dl.run({ url }), /Yalnızca|geçersiz/);
   }
+});
+
+test('bildirimler: satırlar ayrışır, site dışı bağlantı atılır; fresh yalnızca yenileri bir kez verir', () => {
+  const row = (id, cls, href, t) => `<a href="${href}"\n class="kc-notif-row ov-notif-item${cls}"\n data-id="${id}"><strong>${t}</strong><time>4 saat önce</time><span class="ov-notif-react-msg">Hoca:\nToday&apos;s &quot;lab&quot;</span></a>`;
+  const html = row(2, ' is-unread', 'https://learn.ieu.edu.tr/student?msg=1#messages', 'A: Today&apos;s') + row(1, '', 'https://evil.example/x', 'B');
+  const l = parseNotifications(html, 'https://learn.ieu.edu.tr');
+  assert.deepEqual(l[0], { id: '2', title: "A: Today's", message: 'Hoca: Today\'s "lab"', time: '4 saat önce', unread: true, url: 'https://learn.ieu.edu.tr/student?msg=1#messages' });
+  assert.equal(l[1].url, null);
+  const fs = require('fs'), os = require('os');
+  process.env.IEULEARN_CACHE = fs.mkdtempSync(path.join(os.tmpdir(), 'ieu-n-'));
+  try {
+    assert.deepEqual(fresh(l).map(n => n.id), ['2']); // ilk çalışma: okunmamışlar
+    assert.deepEqual(fresh(l), []);
+    assert.deepEqual(fresh([{ id: '3', unread: false }, ...l]).map(n => n.id), ['3']);
+  } finally { fs.rmSync(process.env.IEULEARN_CACHE, { recursive: true }); delete process.env.IEULEARN_CACHE; }
 });

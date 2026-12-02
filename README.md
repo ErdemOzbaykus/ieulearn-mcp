@@ -15,6 +15,7 @@
 |---|---|
 | `list_courses` | Bu dönemin dersleri (kod, ad, IEULearn numarası) |
 | `list_assignments` | Ödevler: durum, son teslim, bağlantı |
+| `list_notifications` | Bildirimler (zil): yeni ödev, hocanın mesajı, gönderim onayı; `only_new` ile yalnızca yeniler |
 | `list_exams` | Sınav takvimi (analytics.ieu.edu.tr) |
 | `course_content` | Dersin haftalık planı ve dosya listesi |
 | `read_learn_page` | Herhangi bir `/student...` sayfasının metni (duyuru, ödev ayrıntısı vb.) |
@@ -53,7 +54,20 @@ claude mcp add ieulearn -s user -- node /tam/yol/ieulearn-mcp/index.js
 }
 ```
 
-Ayarlar `.env` yerine ortam değişkeniyle de verilebilir (`IEU_USER`, `IEU_PASS`, `ASR_API_KEY`, `WHISPER_MODEL`, `IEULEARN_CACHE`, indirme klasörü için `IEULEARN_DOWNLOADS`); başka bir yerdeki ayar dosyası için `IEULEARN_ENV_FILE`. Tüm seçenekler: [.env.example](.env.example).
+Ayarlar `.env` yerine ortam değişkeniyle de verilebilir (`IEU_USER`, `IEU_PASS`, `IEULEARN_WATCH`, `ASR_API_KEY`, `WHISPER_MODEL`, `IEULEARN_CACHE`, indirme klasörü için `IEULEARN_DOWNLOADS`); başka bir yerdeki ayar dosyası için `IEULEARN_ENV_FILE`. Tüm seçenekler: [.env.example](.env.example).
+
+### Anlık bildirim
+
+`IEULEARN_WATCH=5` verilirse sunucu bildirimleri 5 dakikada bir (en az 2) yoklar. Yeni bir bildirim gelince:
+
+- macOS'ta sistem bildirimi gösterir,
+- Claude Code'a [kanal](https://code.claude.com/docs/en/channels) olarak iletir. Kanallar araştırma önizlemesinde; oturumu şöyle başlatın:
+
+```bash
+claude --dangerously-load-development-channels server:ieulearn
+```
+
+İletilen bildirimler `~/.ieulearn-mcp/notified.json`'da tutulur, yeniden başlatınca tekrar gelmez. Sitede okundu işaretlenmez.
 
 ## Örnek istekler
 
