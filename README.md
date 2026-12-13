@@ -18,6 +18,7 @@
 | `list_notifications` | Bildirimler (zil): yeni ödev, hocanın mesajı, gönderim onayı; `only_new` ile yalnızca yeniler |
 | `list_exams` | Sınav takvimi (analytics.ieu.edu.tr) |
 | `course_content` | Dersin haftalık planı ve dosya listesi |
+| `list_documents` | İndirilebilir tüm belgeler ve adresleri: ders kaynakları (PDF/PPTX kopyaları, syllabus), ödev ekleri ve gönderimlerim, duyuru ekleri |
 | `read_learn_page` | Herhangi bir `/student...` sayfasının metni (duyuru, ödev ayrıntısı vb.) |
 | `download_file` | Ders dosyasını, ödev ya da duyuru ekini indirir (`~/.ieulearn-mcp/files/<ders>/`); `as_text` ile PDF metnini de döndürür |
 | `panopto_videos` | Dersin Panopto kayıtları: tarih, süre, altyazı var mı |
@@ -75,6 +76,7 @@ claude --dangerously-load-development-channels server:ieulearn
 - "MCE412'nin son ders kaydında hoca neyi anlattı? Önemli formülleri zaman damgasıyla çıkar."
 - "Sınavlarıma göre bir çalışma planı yap."
 - "MCE350'nin PCB tasarımı slaytını indir ve özetle."
+- "MCE412'nin tüm ödev föylerini indir."
 
 ## İlgili
 

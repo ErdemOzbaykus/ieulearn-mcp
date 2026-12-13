@@ -8,7 +8,7 @@ const path = require('path');
 const learn = require('./lib/learn');
 const panopto = require('./lib/panopto');
 const { execFile } = require('child_process');
-const { decode, field, parseCourses, parsePlan, parseLinks, parseAssignments, parseIcs, parseNotifications } = require('./lib/parse');
+const { decode, field, parseCourses, parsePlan, parseLinks, parseAssignments, parseIcs, parseNotifications, payloads, parseAttachments, parseAnnouncementFiles } = require('./lib/parse');
 
 // Ayarlar: ortam değişkenleri, eksikleri IEULEARN_ENV_FILE (yoksa bu klasördeki .env) dosyasından. Değer düz ya da JSON-tırnaklı olabilir.
 function env() {
@@ -79,7 +79,8 @@ async function panoFor(courseId) {
   return v;
 }
 
-const get = async p => { const r = await learn.req(await jar(), learn.LEARN + p); if (!r.ok) throw new Error(`IEULearn ${r.status}: ${p}`); return r.text(); };
+const XHR = { headers: { 'x-requested-with': 'XMLHttpRequest' } }; // panoya gömülen parçalar yalnızca böyle gelir
+const get = async (p, opt) => { const r = await learn.req(await jar(), learn.LEARN + p, opt); if (!r.ok) throw new Error(`IEULearn ${r.status}: ${p}`); return r.text(); };
 
 // HTML -> okunur düz metin (script/style atılır, bağlantılar "metin [adres]" olarak kalır).
 function htmlText(html) {
@@ -96,6 +97,29 @@ async function course(q) {
   const c = all.find(x => x.course === key || String(x.courseId) === key);
   if (!c) throw new Error(`Ders bulunamadı: ${q}. Dersler: ${all.map(x => x.course).join(', ')}`);
   return c;
+}
+
+// İndirilebilir tüm belgeler, listelerde bağlantısı görünmeyenler dahil: ders kaynakları (PDF/PPTX ikizleri, syllabus),
+// ödev ekleri ve gönderimlerim (ödev ayrıntısında), duyuru ekleri. Her birinin download_file'a verilecek adresi var.
+async function documents(q, source) {
+  const want = s => !source || source === s, c = q && await course(q), out = [];
+  if (want('ders')) for (const x of c ? [c] : parseCourses((await jar()).home || '')) {
+    const html = await get(`/student/courses/${x.courseId}/overview/unit-plan`);
+    for (const p of payloads(html)) out.push({ source: 'ders', course: x.course, title: p.title, file: p.file_name, url: `${learn.LEARN}/student/courses/${x.courseId}/resources/${p.id}/download` });
+    for (const l of parseLinks(html, learn.LEARN)) out.push({ source: 'ders', course: x.course, title: l.title, file: l.file_name, url: l.url });
+  }
+  if (want('ödev')) {
+    const all = parseAssignments(await (await learn.assignmentsFragment(await jar())).text(), learn.LEARN).filter(a => !c || a.course === c.course);
+    for (const a of all) {
+      const id = /\/(\d+)$/.exec(a.url || '')?.[1];
+      if (!id) continue;
+      const h = await get(`/student/assignments/${id}/detail`, XHR), atts = parseAttachments(h, learn.LEARN);
+      for (const l of parseLinks(h, learn.LEARN)) if (!atts.some(x => x.file === l.file_name)) atts.push({ file: l.file_name, url: l.url, kind: 'ek' }); // açıklamaya konan dosya
+      for (const x of atts) out.push({ source: 'ödev', course: a.course, title: a.title, ...x });
+    }
+  }
+  if (want('duyuru')) for (const x of parseAnnouncementFiles(await get('/student/announcements/overview-fragment', XHR), learn.LEARN)) if (!c || x.course === c.course) out.push({ source: 'duyuru', ...x });
+  return out;
 }
 
 // Bildirimler (zil). İletilenlerin kimlikleri CACHE/notified.json'da: yeniden başlatınca aynı bildirim ikinci kez gelmez.
@@ -124,13 +148,15 @@ const TOOLS = [
       const c = await course(q), { html, files } = await courseFiles(c);
       return { ...c, files, plan: htmlText(html).slice(0, MAX / 2) };
     } },
+  { name: 'list_documents', description: 'İndirilebilir tüm belgeler ve download_file için adresleri; bağlantısı başka listede görünmeyenler dahil: ders kaynakları (aynı başlıklı PDF/PPTX/DOCX kopyalarının hepsi, syllabus), ödev ekleri (hocanın föyü, şablon, veri) ve kendi gönderimlerim, duyuru ekleri. course ve source ile daraltılabilir; ödevler her biri ayrı açıldığından birkaç saniye sürer.', inputSchema: { type: 'object', properties: { course: str('İsteğe bağlı ders kodu, ör. MCE412'), source: { type: 'string', enum: ['ders', 'ödev', 'duyuru'], description: 'İsteğe bağlı: yalnızca ders kaynakları, ödev dosyaları ya da duyuru ekleri' } } },
+    run: ({ course: q, source }) => documents(q, source) },
   { name: 'read_learn_page', description: 'IEULearn öğrenci sayfasını okunur metin olarak getirir (giriş yapılmış). Yalnızca /student ile başlayan yollar; ör. "/student/courses/16911", "/student?ann=6160".', inputSchema: { type: 'object', properties: { path: str('/student ile başlayan yol') }, required: ['path'] },
     run: async ({ path: p }) => {
       const u = new URL(String(p || ''), learn.LEARN); // tam adres de verilebilir; site dışına çıkamaz
       if (u.origin !== learn.LEARN || !/^\/student(\/|$)/.test(u.pathname)) throw new Error('Yalnızca https://learn.ieu.edu.tr/student... sayfaları okunur');
       return htmlText(await get(u.pathname + u.search)).slice(0, MAX);
     } },
-  { name: 'download_file', description: 'IEULearn dosyasını (course_content\'teki ders dosyası, ödev ya da duyuru eki; https://learn.ieu.edu.tr/student/... veya /uploads/... adresi) bu bilgisayara indirir ve yolunu döndürür. as_text=true ile PDF/düz metin dosyasının içeriği de döner (uzunsa offset ile parça parça).', inputSchema: { type: 'object', properties: { url: str('Dosya adresi'), course: str('İsteğe bağlı ders kodu: dosya o dersin klasörüne konur, adı ders içeriğindeki addan alınır'), name: str('İsteğe bağlı dosya adı (ör. course_content\'teki "file")'), as_text: { type: 'boolean', description: 'İçeriği metin olarak da döndür (PDF ve düz metin)' }, offset: { type: 'integer', description: 'as_text: başlangıç karakteri (varsayılan 0)' } }, required: ['url'] },
+  { name: 'download_file', description: 'IEULearn dosyasını (list_documents ya da course_content\'teki adres: ders dosyası, ödev eki, gönderim, duyuru eki; https://learn.ieu.edu.tr/student/... veya /uploads/... adresi) bu bilgisayara indirir ve yolunu döndürür. as_text=true ile PDF/düz metin dosyasının içeriği de döner (uzunsa offset ile parça parça).', inputSchema: { type: 'object', properties: { url: str('Dosya adresi'), course: str('İsteğe bağlı ders kodu: dosya o dersin klasörüne konur, adı ders içeriğindeki addan alınır'), name: str('İsteğe bağlı dosya adı (ör. list_documents\'teki "file")'), as_text: { type: 'boolean', description: 'İçeriği metin olarak da döndür (PDF ve düz metin)' }, offset: { type: 'integer', description: 'as_text: başlangıç karakteri (varsayılan 0)' } }, required: ['url'] },
     run: async ({ url, course: q, name, as_text, offset = 0 }) => {
       const c = q && await course(q);
       if (c && !name) name = (await courseFiles(c)).find(f => f.url === new URL(String(url), learn.LEARN).href)?.file; // açıklamadaki bağlantı "ed_<rastgele>.pptx" diye iner: ders içeriğindeki adı kullan

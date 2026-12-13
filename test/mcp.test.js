@@ -5,7 +5,7 @@ const path = require('path');
 const P = require('../lib/panopto');
 const { vttToText } = require('../lib/transcribe');
 const { htmlText, TOOLS, fresh } = require('../index');
-const { parseNotifications } = require('../lib/parse');
+const { parseNotifications, payloads, parsePlan, parseAttachments, parseAnnouncementFiles } = require('../lib/parse');
 
 const ID = '5988b11c-18c9-4f36-bce1-b4ce00d5b292';
 
@@ -52,7 +52,7 @@ test('MCP sunucusu: initialize ve tools/list (ağ yok)', async () => {
   await new Promise(r => p.on('close', r));
   const [init, list, extra] = out.trim().split('\n').map(JSON.parse);
   assert.equal(init.result.serverInfo.name, 'ieulearn');
-  assert.deepEqual(list.result.tools.map(t => t.name), ['list_courses', 'list_assignments', 'list_notifications', 'list_exams', 'course_content', 'read_learn_page', 'download_file', 'panopto_videos', 'panopto_transcript']);
+  assert.deepEqual(list.result.tools.map(t => t.name), ['list_courses', 'list_assignments', 'list_notifications', 'list_exams', 'course_content', 'list_documents', 'read_learn_page', 'download_file', 'panopto_videos', 'panopto_transcript']);
   assert.equal(extra, undefined); // bildirime yanıt yok
 });
 
@@ -83,4 +83,20 @@ test('bildirimler: satırlar ayrışır, site dışı bağlantı atılır; fresh
     assert.deepEqual(fresh(l), []);
     assert.deepEqual(fresh([{ id: '3', unread: false }, ...l]).map(n => n.id), ['3']);
   } finally { fs.rmSync(process.env.IEULEARN_CACHE, { recursive: true }); delete process.env.IEULEARN_CACHE; }
+});
+
+test('belgeler: PDF/PPTX ikizleri ve syllabus listede; ödev ekleri ve duyuru ekleri site içi adresleriyle', () => {
+  const O = 'https://learn.ieu.edu.tr', pl = o => `data-rv-payload="${JSON.stringify(o).replace(/"/g, '&quot;')}"`;
+  const plan = [pl({ id: 1, title: 'Hafta 1', file_name: 'Hafta 1.pdf', file_ext: 'pdf' }), pl({ id: 2, title: 'Hafta 1', file_name: 'Hafta 1.pptx', file_ext: 'pptx' }), pl({ id: 3, title: 'Syllabus', file_name: 's.pdf' }), pl({ id: 1, title: 'Hafta 1', file_name: 'Hafta 1.pdf' })].join(' ');
+  assert.deepEqual(payloads(plan).map(p => p.id), [1, 2, 3]);
+  assert.deepEqual(parsePlan(plan).map(p => p.id), [1]); // course_content tek kopya gösterir
+  const det = '<a class="sad-att" href="https://learn.ieu.edu.tr/uploads/assignments/2026/11/helper_a_Sheet4.pdf" target="_blank" title="Sheet 4.pdf"></a>'
+    + '<a class="sad-att" href="/uploads/assignments/2026/11/submission_1_2_3.pdf" title="benim.pdf"></a><a class="sad-att" href="https://evil.example/x.pdf" title="x"></a>';
+  assert.deepEqual(parseAttachments(det, O), [
+    { file: 'Sheet 4.pdf', url: O + '/uploads/assignments/2026/11/helper_a_Sheet4.pdf', kind: 'ek' },
+    { file: 'benim.pdf', url: O + '/uploads/assignments/2026/11/submission_1_2_3.pdf', kind: 'gönderimim' },
+  ]);
+  const ann = '<article x><div class="ov-ann-tl-course">2026-1 MCE 402 Mekatronik 1</div><h4 class="ov-ann-card-title">\n HW1 <span>x</span></h4>'
+    + '<a class="ov-ann-file" href="https://learn.ieu.edu.tr/student/announcements/3291/file/0" title="HW1 &amp; şablon.docx">';
+  assert.deepEqual(parseAnnouncementFiles(ann, O), [{ course: 'MCE402', title: 'HW1', file: 'HW1 & şablon.docx', url: O + '/student/announcements/3291/file/0' }]);
 });
