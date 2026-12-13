@@ -5,7 +5,7 @@
 *An MCP server for Izmir University of Economics' IEULearn LMS and its Panopto lecture recordings: courses, assignments, exam schedule, course content and timestamped lecture transcripts.*
 
 - Bağımlılık yok: yalnızca Node 22+ (ses tanıma için ffmpeg).
-- Salt okunur: siteye ödev göndermez, hiçbir şeyi değiştirmez. Yalnızca dosya indirirken bu bilgisayara yazar.
+- Siteye yalnızca `upload_file` ile, onay verilince ödev teslim eder; başka hiçbir şeyi değiştirmez. Dosya indirirken bu bilgisayara yazar.
 - Şifre yalnızca bu bilgisayarda kalır (ortam değişkeni ya da `.env`); araç yanıtlarına ve yapay zekaya gitmez.
 - Gayri resmi bir araçtır, üniversiteyle bağı yoktur. Kendi hesabınızla, kendi verileriniz için kullanın.
 
@@ -21,6 +21,7 @@
 | `list_documents` | İndirilebilir tüm belgeler ve adresleri: ders kaynakları (PDF/PPTX kopyaları, syllabus), ödev ekleri ve gönderimlerim, duyuru ekleri |
 | `read_learn_page` | Herhangi bir `/student...` sayfasının metni (duyuru, ödev ayrıntısı vb.) |
 | `download_file` | Ders dosyasını, ödev ya da duyuru ekini indirir (`~/.ieulearn-mcp/files/<ders>/`); `as_text` ile PDF metnini de döndürür |
+| `upload_file` | Yerel dosyayı ödeve teslim eder. Önce gönderilecek dosya/ödevi gösterir; `confirm=true` ile gönderir ve gönderimlerimi döndürür |
 | `panopto_videos` | Dersin Panopto kayıtları: tarih, süre, altyazı var mı |
 | `panopto_transcript` | Kaydın `[12:34] ...` biçiminde konuşma metni |
 
@@ -77,6 +78,7 @@ claude --dangerously-load-development-channels server:ieulearn
 - "Sınavlarıma göre bir çalışma planı yap."
 - "MCE350'nin PCB tasarımı slaytını indir ve özetle."
 - "MCE412'nin tüm ödev föylerini indir."
+- "~/Desktop/hw1.pdf dosyasını MCE412 HW1 ödevine yükle."
 
 ## İlgili
 

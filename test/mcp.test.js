@@ -5,7 +5,7 @@ const path = require('path');
 const P = require('../lib/panopto');
 const { vttToText } = require('../lib/transcribe');
 const { htmlText, TOOLS, fresh } = require('../index');
-const { parseNotifications, payloads, parsePlan, parseAttachments, parseAnnouncementFiles } = require('../lib/parse');
+const { parseNotifications, payloads, parsePlan, parseAttachments, parseAnnouncementFiles, parseUploadForm } = require('../lib/parse');
 
 const ID = '5988b11c-18c9-4f36-bce1-b4ce00d5b292';
 
@@ -52,7 +52,7 @@ test('MCP sunucusu: initialize ve tools/list (ağ yok)', async () => {
   await new Promise(r => p.on('close', r));
   const [init, list, extra] = out.trim().split('\n').map(JSON.parse);
   assert.equal(init.result.serverInfo.name, 'ieulearn');
-  assert.deepEqual(list.result.tools.map(t => t.name), ['list_courses', 'list_assignments', 'list_notifications', 'list_exams', 'course_content', 'list_documents', 'read_learn_page', 'download_file', 'panopto_videos', 'panopto_transcript']);
+  assert.deepEqual(list.result.tools.map(t => t.name), ['list_courses', 'list_assignments', 'list_notifications', 'list_exams', 'course_content', 'list_documents', 'read_learn_page', 'download_file', 'upload_file', 'panopto_videos', 'panopto_transcript']);
   assert.equal(extra, undefined); // bildirime yanıt yok
 });
 
@@ -99,4 +99,46 @@ test('belgeler: PDF/PPTX ikizleri ve syllabus listede; ödev ekleri ve duyuru ek
   const ann = '<article x><div class="ov-ann-tl-course">2026-1 MCE 402 Mekatronik 1</div><h4 class="ov-ann-card-title">\n HW1 <span>x</span></h4>'
     + '<a class="ov-ann-file" href="https://learn.ieu.edu.tr/student/announcements/3291/file/0" title="HW1 &amp; şablon.docx">';
   assert.deepEqual(parseAnnouncementFiles(ann, O), [{ course: 'MCE402', title: 'HW1', file: 'HW1 & şablon.docx', url: O + '/student/announcements/3291/file/0' }]);
+});
+
+test('parseUploadForm: dosya alanlı form, gizli alanlar; site dışı ya da dosyasız form yok sayılır', () => {
+  const page = 'https://learn.ieu.edu.tr/student/assignments/7/detail';
+  assert.equal(parseUploadForm('<form action="https://evil.example/up"><input type="file" name="f"></form><form action="/x"><input name="a"></form>', page), null);
+  assert.deepEqual(parseUploadForm('<form method="post" action="/student/assignments/7/submit" enctype="multipart/form-data"><input type="hidden" name="csrf_token" value="a&amp;b"><input type="file" name="files[]" multiple></form>', page),
+    { action: 'https://learn.ieu.edu.tr/student/assignments/7/submit', fileField: 'files[]', fields: { csrf_token: 'a&b' } });
+  assert.equal(parseUploadForm('<form><input type="file" name="f"></form>', page).action, page); // boş action: aynı sayfa
+});
+
+test('upload_file: önizleme göndermez, confirm ile formdaki adrese csrf ve dosyayla gönderir; gizli dosyayı reddeder', async () => {
+  const fs = require('fs'), os = require('os'), learn = require('../lib/learn');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ieu-u-')), f = path.join(dir, 'odev.pdf');
+  fs.writeFileSync(f, '%PDF-1.4 merhaba');
+  fs.mkdirSync(path.join(dir, '.ssh')); fs.writeFileSync(path.join(dir, '.ssh', 'id'), 'gizli');
+  const orig = { ...learn }, posts = [];
+  let submitted = false;
+  Object.assign(process.env, { IEU_USER: 'u', IEU_PASS: 'p' });
+  learn.loginLearn = async () => ({ home: '' });
+  learn.assignmentsFragment = async () => new Response('<article data-sa-id="99" data-sa-group="pending"><a class="st-assign-link" href="/student/assignments/7"></a><span class="st-assign-title">HW 1</span> 2026-1 MCE 412</article>');
+  learn.req = async (jar, url, opt = {}) => {
+    if (opt.method === 'POST') { posts.push({ url, opt }); submitted = true; return new Response('{"success":true}', { headers: { 'content-type': 'application/json' } }); }
+    return new Response('<form action="/student/assignments/7/submit" method="post"><input type="hidden" name="csrf_token" value="tok"><input type="file" name="file"></form>'
+      + (submitted ? '<a class="sad-att" href="/uploads/assignments/submission_7_odev.pdf" title="odev.pdf"></a>' : ''));
+  };
+  const up = TOOLS.find(t => t.name === 'upload_file');
+  try {
+    const pre = JSON.parse(JSON.stringify(await up.run({ assignment: 'https://learn.ieu.edu.tr/student/assignments/7', path: f })));
+    assert.equal(posts.length, 0);
+    assert.deepEqual(pre.would_upload, { assignment: '7', course: 'MCE412', title: 'HW 1', due: null, status: 'pending', file: fs.realpathSync(f), name: 'odev.pdf', bytes: 16, to: 'https://learn.ieu.edu.tr/student/assignments/7/submit' });
+    const done = await up.run({ assignment: '7', path: f, confirm: true });
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].url, 'https://learn.ieu.edu.tr/student/assignments/7/submit');
+    assert.equal(posts[0].opt.body.get('csrf_token'), 'tok');
+    assert.equal(await posts[0].opt.body.get('file').text(), '%PDF-1.4 merhaba');
+    assert.equal(posts[0].opt.body.get('file').name, 'odev.pdf');
+    assert.equal(done.submissions[0].file, 'odev.pdf');
+    for (const bad of [path.join(dir, '.ssh', 'id'), path.join(dir, 'yok.pdf'), path.join(__dirname, '../.env')]) {
+      await assert.rejects(up.run({ assignment: '7', path: bad, confirm: true }), /Gizli|bulunamadı|Ayar/);
+    }
+    assert.equal(posts.length, 1);
+  } finally { Object.assign(learn, orig); fs.rmSync(dir, { recursive: true }); delete process.env.IEU_USER; delete process.env.IEU_PASS; }
 });

@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // IEULearn MCP sunucusu (stdio): yapay zeka İzmir Ekonomi Üniversitesi IEULearn'deki dersleri, ödevleri, sınav takvimini,
 // ders içeriğini ve Panopto ders kayıtlarını (hocanın anlatımı, zaman damgalı metin olarak) okur.
-// Okul hesabı ortam değişkeninden ya da .env'den okunur; araç yanıtlarına ve yapay zekaya hiç gitmez. Yalnızca okur, siteye bir şey göndermez.
+// Okul hesabı ortam değişkeninden ya da .env'den okunur; araç yanıtlarına ve yapay zekaya hiç gitmez. Siteye yalnızca upload_file ile (confirm=true) ödev teslim eder.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const learn = require('./lib/learn');
 const panopto = require('./lib/panopto');
 const { execFile } = require('child_process');
-const { decode, field, parseCourses, parsePlan, parseLinks, parseAssignments, parseIcs, parseNotifications, payloads, parseAttachments, parseAnnouncementFiles } = require('./lib/parse');
+const { decode, field, parseCourses, parsePlan, parseLinks, parseAssignments, parseIcs, parseNotifications, payloads, parseAttachments, parseAnnouncementFiles, parseUploadForm } = require('./lib/parse');
 
 // Ayarlar: ortam değişkenleri, eksikleri IEULEARN_ENV_FILE (yoksa bu klasördeki .env) dosyasından. Değer düz ya da JSON-tırnaklı olabilir.
 function env() {
@@ -56,6 +56,51 @@ function fileText(f) {
     catch (e) { throw new Error(e.code === 'ENOENT' ? 'PDF metni için pdftotext gerekli (brew install poppler)' : 'PDF metni çıkarılamadı'); }
   }
   return /^text\/|json|csv/.test(f.type) || /\.(txt|md|csv|json|m|py|c|h|cpp)$/i.test(f.name) ? fs.readFileSync(f.file, 'utf8') : null;
+}
+
+// Yüklenecek yerel dosya: düz dosya, 300 MB altı. Şifrenin durduğu ayar dosyası ve gizli klasörler (.ssh, .env vb.) siteye gitmez;
+// yalnızca indirme klasörü (~/.ieulearn-mcp/files) bunun dışında: indirilen şablon doldurulup geri yüklenebilsin.
+function localFile(p) {
+  const f = path.resolve(String(p || '').replace(/^~(?=\/|$)/, os.homedir()));
+  const st = fs.existsSync(f) && fs.statSync(f);
+  if (!st || !st.isFile()) throw new Error('Dosya bulunamadı: ' + f);
+  const real = fs.realpathSync(f), dl = path.resolve(DOWNLOADS()) + path.sep;
+  const envFile = process.env.IEULEARN_ENV_FILE || path.join(__dirname, '.env');
+  if (path.basename(real) === '.env' || (fs.existsSync(envFile) && real === fs.realpathSync(envFile))) throw new Error('Ayar dosyası yüklenmez');
+  if (!real.startsWith(dl) && real.split(path.sep).some(x => x.startsWith('.'))) throw new Error('Gizli dosya ya da klasördeki dosya yüklenmez: ' + real);
+  if (st.size > MAX_FILE) throw new Error('Dosya çok büyük (300 MB üstü)');
+  if (!st.size) throw new Error('Dosya boş');
+  return real;
+}
+
+// Ödeve dosya teslim eder. Uç nokta, csrf ve alan adı ödev sayfasındaki yükleme formundan okunur.
+// confirm olmadan yalnızca ne gönderileceğini döndürür: teslim geri alınamayabilir.
+async function upload(assignment, file, confirm) {
+  const id = /(\d+)\/?(?:detail)?$/.exec(String(assignment || '').trim())?.[1];
+  if (!id) throw new Error('geçersiz ödev: list_assignments\'teki id ya da adres verin');
+  const real = localFile(file);
+  let form, page, html;
+  for (const [p, opt] of [[`/student/assignments/${id}/detail`, XHR], [`/student/assignments/${id}`]]) {
+    page = learn.LEARN + p; html = await get(p, opt);
+    if ((form = parseUploadForm(html, page))) break;
+  }
+  if (!form) throw new Error('Bu ödevde dosya yükleme formu yok (teslim süresi geçmiş ya da teslim kapalı olabilir). Sayfayı read_learn_page ile okuyun.');
+  const name = path.basename(real), bytes = fs.statSync(real).size;
+  const a = parseAssignments(await (await learn.assignmentsFragment(await jar())).text(), learn.LEARN).find(x => x.url?.endsWith('/' + id)) || {};
+  const info = { assignment: id, course: a.course, title: a.title, due: a.due, status: a.status };
+  if (!confirm) return { would_upload: { ...info, file: real, name, bytes, to: form.action }, note: 'Gönderilmedi. Kullanıcı onaylarsa confirm=true ile tekrar çağırın.' };
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(form.fields)) fd.set(k, v);
+  fd.set(form.fileField, new Blob([fs.readFileSync(real)]), name);
+  const csrf = /<meta\b[^>]*name="csrf-token"[^>]*content="([^"]*)"/.exec(html)?.[1];
+  const r = await learn.req(await jar(), form.action, { method: 'POST', body: fd, headers: { ...XHR.headers, origin: learn.LEARN, referer: page, ...(csrf && { 'x-csrf-token': decode(csrf) }) } },
+    x => x.protocol === 'https:' && x.origin === learn.LEARN);
+  const body = await r.text();
+  let j; try { j = JSON.parse(body); } catch { /* HTML yanıt */ }
+  if (!r.ok || j?.success === false || j?.ok === false) throw new Error(`Yükleme başarısız (IEULearn ${r.status})${j?.message || j?.error ? ': ' + (j.message || j.error) : ''}`);
+  // Doğrulama: ödev ayrıntısında gönderimlerim
+  const mine = parseAttachments(await get(`/student/assignments/${id}/detail`, XHR), learn.LEARN).filter(x => x.kind === 'gönderimim');
+  return { uploaded: { ...info, name, bytes }, status: r.status, submissions: mine, ...(!mine.length && { note: 'Site yanıtı başarılı ama gönderim listede görünmüyor; read_learn_page ile ödev sayfasını kontrol edin.' }) };
 }
 
 const asr = e => ({ base: e.ASR_BASE_URL || 'https://evren-llmapi.ssyz.org.tr', key: e.ASR_API_KEY || e.EVREN_KEY, model: e.ASR_MODEL || 'qwen3-asr-1.7b' });
@@ -168,6 +213,8 @@ const TOOLS = [
       const from = Math.max(0, +offset || 0);
       return { ...out, chars: text.length, text: text.slice(from, from + MAX), ...(from + MAX < text.length && { next_offset: from + MAX }) };
     } },
+  { name: 'upload_file', description: 'Bu bilgisayardaki bir dosyayı IEULearn\'deki ödeve teslim eder (ödev gönderimi). Önce confirm olmadan çağırın: hiçbir şey göndermez, hangi dosyanın hangi ödeve gideceğini döndürür; bunu kullanıcıya gösterip açık onay alınca confirm=true ile tekrar çağırın. Teslimi açık olmayan ödevde hata verir. Ayar dosyası ve gizli klasörlerdeki dosyalar yüklenmez.', inputSchema: { type: 'object', properties: { assignment: str('list_assignments\'teki ödevin adresi (url) ya da o adresteki numara'), path: str('Yüklenecek yerel dosyanın yolu'), confirm: { type: 'boolean', description: 'true: gerçekten gönder (kullanıcı onayından sonra)' } }, required: ['assignment', 'path'] },
+    run: ({ assignment, path: p, confirm }) => upload(assignment, p, confirm === true) },
   { name: 'panopto_videos', description: 'Dersin Panopto ders kayıtları (hocanın ders anlatımı videoları): kimlik, başlık, tarih, süre (dk), altyazı var mı, izleme adresi.', inputSchema: { type: 'object', properties: { course: str('Ders kodu, ör. MCE412') }, required: ['course'] },
     run: async ({ course: q }) => {
       const c = await course(q), { jar: pj, folderId } = await panoFor(c.courseId);
